@@ -454,6 +454,7 @@ input[style*="uppercase"]::placeholder{text-transform:none}
 @keyframes vf-lb{0%{opacity:1}50%{opacity:0}}@keyframes vf-bcn{0%,100%{opacity:0}50%{opacity:1}}
 @media (prefers-reduced-motion: reduce){.vico.flash .fa,.vico.flash .fb,.vico.flash .fbeacon{animation:none}}
 #mapBox.placing{cursor:crosshair}
+#mapBox .wxradar{filter:blur(var(--wxblur,0px))}   /* Smooth radar: the radar comes in squares about half a kilometer across; soften them when zoomed in */
 #mapBox.nolabels .lab{display:none}
 #mapBox.dark .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.88) saturate(.7)}
 #mapBox.dark{background:#1a1f24}
@@ -1121,6 +1122,7 @@ section[data-page="map"].ctlhidden .wxkey{display:none}
       <label class="small">Radar <input type="range" id="mapWxOp" min="20" max="100" step="5" value="70" aria-label="Radar strength"></label>
       <button class="btn sm" id="mapWxPlay" aria-pressed="false" title="Loop the last 50 minutes">▶ Play</button>
       <span class="small muted" id="mapWxTime"></span>
+      <label class="check small" title="Soften the radar when zoomed in. The radar data comes in squares about half a kilometer across, so close up it looks blocky. Smoothing blends the edges; a small strong core can look a little weaker."><input type="checkbox" id="mapWxSmooth" checked> Smooth radar</label>
       <label class="check small" title="Where lightning struck in the last 15 minutes (NOAA nowCOAST, about a 5 mile grid; North and South America and the Pacific). Updates every 5 minutes."><input type="checkbox" id="mapLtg"> Lightning</label>
       <label class="small" title="How strong the lightning squares are drawn">Lightning <input type="range" id="mapLtgOp" min="20" max="100" step="5" value="85" aria-label="Lightning strength"></label>
       <label class="check small" title="10 and 30 mile rings around your station and the distance to the nearest lightning. Turns red while lightning is within 10 miles, and stays red until 30 minutes after the last strike there."><input type="checkbox" id="mapLtgNear"> Lightning distance</label>
@@ -4987,8 +4989,14 @@ setInterval(() => GROUPS.render(), 30e3);
 const WX = {
   live:null, frames:[], timer:null, playing:false, stamp:0, valid:null, alertsLayer:null, atStation:[], playLoops:0,
   url(layer){ return '/wx/'+layer+'/{z}/{x}/{y}.png?t='+TOKEN+'&v='+this.stamp; },
-  opts(){ return {maxNativeZoom:DEMO.radar ? 9 : 11, maxZoom:18, opacity:(+$('#mapWxOp').value||70)/100, zIndex:350, attribution:'Radar and warnings: National Weather Service (radar via Iowa Environmental Mesonet)'}; },
+  opts(){ return {maxNativeZoom:DEMO.radar ? 9 : 11, maxZoom:18, opacity:(+$('#mapWxOp').value||70)/100, zIndex:350, className:'wxradar', attribution:'Radar and warnings: National Weather Service (radar via Iowa Environmental Mesonet)'}; },
   on(){ return $('#mapWx').checked; },
+  // Smooth radar: blur in step with the size of the radar's squares on screen (about 8 pixels at zoom 11, doubling each zoom).
+  smooth(){
+    if (!MAP.map) return;
+    const z = MAP.map.getZoom(), px = $('#mapWxSmooth').checked && z >= 10 ? Math.min(24, 2.4 * Math.pow(2, z - 11)) : 0;
+    $('#mapBox').style.setProperty('--wxblur', px.toFixed(1) + 'px');
+  },
   // Lightning: 15-minute strike density from NOAA nowCOAST, drawn above the radar, new tiles every 5 minutes.
   ltg:null, ltgStamp:0,
   ltgUrl(){ return '/wxl/{z}/{x}/{y}.png?t='+TOKEN+'&v='+this.ltgStamp; },
@@ -5049,7 +5057,7 @@ const WX = {
       this.live.setOpacity((+$('#mapWxOp').value||70)/100);
       clearInterval(this.timer); this.timer = setInterval(() => this.refresh(), 60e3);
     } else { this.stop(); if (this.live) { MAP.map.removeLayer(this.live); this.live = null; } clearInterval(this.timer); this.timer = null; $('#mapWxTime').textContent = ''; }
-    $('#mapWxPlay').disabled = !this.on(); $('#mapWxOp').disabled = !this.on();
+    $('#mapWxPlay').disabled = !this.on(); $('#mapWxOp').disabled = !this.on(); $('#mapWxSmooth').disabled = !this.on(); this.smooth();
     this.alerts(); WXKEY.update();
   },
   // Every minute: a new 5-minute stamp means fresh tiles.
@@ -9008,6 +9016,7 @@ const MAP = {
       setTimeout(() => { WX.apply(); try { MLIST.init(); } catch(err){} try { WXLIST.init(); } catch(err){ console.error(err); } try { ADDR.init(); } catch(err){ console.error(err); } }, 0);
       let errs = 0; tiles.on('tileerror', () => { if (++errs === 3) this.note('Map tiles aren\'t loading. Check the internet connection. Stations still plot on a blank map.'); });
       this.map.on('click', e => { if (DRAWTOOL.active) { DRAWTOOL.click(e.latlng); return; } if (this.placing) { this.placing = false; $('#mapBox').classList.remove('placing'); this.note(''); OBJ.open(null, e.latlng.lat, e.latlng.lng); } });
+      this.map.on('zoomend', () => WX.smooth());
       this.map.on('zoomend', () => { if (+$('#mapScale').value > 0) { clearTimeout(this.zt); this.zt = setTimeout(() => this.redrawAll(), 60); } });
       this.map.on('dragstart', () => { if (this.follow && $('#mapCenter').checked) { $('#mapCenter').checked = false; saveMapPrefs(); } });
       Object.values(this.ents).forEach(e => this.draw(e));
@@ -9380,7 +9389,7 @@ $('#mapAddObj').onclick = () => {
   $('#mapBox').classList.toggle('placing', MAP.placing);
   MAP.note(MAP.placing ? 'Click the map where the object goes. Click Add object again to cancel.' : '');
 };
-function saveMapPrefs(){ try { let old = {}; try { old = JSON.parse(localStorage.getItem('dws.map')||'{}'); } catch(e){} const v = $('#mapIsKm').value; localStorage.setItem('dws.map', JSON.stringify({zoomNew:$('#mapFollow').checked, center:$('#mapCenter').checked, src:$('#mapSrc').value, km: v==='custom' ? old.km : +v, names:$('#mapNames').checked, mylabel:$('#mapMyLabel').checked, dark:$('#mapDark').checked, lights:$('#mapLights').checked, navlights:$('#mapNavLights').checked, acnav:$('#mapAcNav').checked, ctr:$('#mapContrails').checked, nightl:$('#mapNightLights').checked, aprs:$('#mapAprs').checked, acv:$('#mapAc').checked, shv:$('#mapShips').checked, ctl:!!MAP.ctlHidden, cluster:$('#mapCluster').checked, stale:$('#mapStale').value, size:+$('#mapSize').value, scale:+$('#mapScale').value, fade:+$('#mapFade').value, me:$('#mapMe').checked, wx:$('#mapWx').checked, wxop:+$('#mapWxOp').value, warn:$('#mapWxWarn').checked, ltg:$('#mapLtg').checked, ltgop:+$('#mapLtgOp').value, ltgnear:$('#mapLtgNear').checked, wxlab:$('#mapWxLab').checked, aton:$('#mapAton').checked, flash:$('#mapAtonFlash').checked, lbr:+$('#mapLightBr').value})); } catch(e){} }
+function saveMapPrefs(){ try { let old = {}; try { old = JSON.parse(localStorage.getItem('dws.map')||'{}'); } catch(e){} const v = $('#mapIsKm').value; localStorage.setItem('dws.map', JSON.stringify({zoomNew:$('#mapFollow').checked, center:$('#mapCenter').checked, src:$('#mapSrc').value, km: v==='custom' ? old.km : +v, names:$('#mapNames').checked, mylabel:$('#mapMyLabel').checked, dark:$('#mapDark').checked, lights:$('#mapLights').checked, navlights:$('#mapNavLights').checked, acnav:$('#mapAcNav').checked, ctr:$('#mapContrails').checked, nightl:$('#mapNightLights').checked, aprs:$('#mapAprs').checked, acv:$('#mapAc').checked, shv:$('#mapShips').checked, ctl:!!MAP.ctlHidden, cluster:$('#mapCluster').checked, stale:$('#mapStale').value, size:+$('#mapSize').value, scale:+$('#mapScale').value, fade:+$('#mapFade').value, me:$('#mapMe').checked, wx:$('#mapWx').checked, wxop:+$('#mapWxOp').value, wxsmooth:$('#mapWxSmooth').checked, warn:$('#mapWxWarn').checked, ltg:$('#mapLtg').checked, ltgop:+$('#mapLtgOp').value, ltgnear:$('#mapLtgNear').checked, wxlab:$('#mapWxLab').checked, aton:$('#mapAton').checked, flash:$('#mapAtonFlash').checked, lbr:+$('#mapLightBr').value})); } catch(e){} }
 function loadMapPrefs(){
   let p = {}; try { p = JSON.parse(localStorage.getItem('dws.map') || '{}'); } catch(e){}
   const mi = UNITS !== 'km', f = mi ? 1.609344 : 1;
@@ -9400,7 +9409,7 @@ function loadMapPrefs(){
   if (p.dark != null) $('#mapDark').checked = !!p.dark;
   if (p.mylabel != null) $('#mapMyLabel').checked = !!p.mylabel;
   if (p.fade != null) $('#mapFade').value = p.fade; if (p.me != null) $('#mapMe').checked = !!p.me; if (p.aprs != null && $('#mapAprs').checked !== !!p.aprs) { $('#mapAprs').checked = !!p.aprs; if (MAP.map) setTimeout(() => { MAP.redrawAll(); MAP.towerGroups(); }, 0); }   // objects drawn before the saved choice loaded
-  if (p.wx != null) $('#mapWx').checked = !!p.wx; if (p.wxop != null) $('#mapWxOp').value = p.wxop; if (p.warn != null) $('#mapWxWarn').checked = !!p.warn; if (p.ltg != null) $('#mapLtg').checked = !!p.ltg; if (p.ltgop != null) $('#mapLtgOp').value = p.ltgop; if (p.ltgnear != null) $('#mapLtgNear').checked = !!p.ltgnear; if (p.wxlab != null) $('#mapWxLab').checked = !!p.wxlab;
+  if (p.wx != null) $('#mapWx').checked = !!p.wx; if (p.wxop != null) $('#mapWxOp').value = p.wxop; if (p.wxsmooth != null) $('#mapWxSmooth').checked = !!p.wxsmooth; if (p.warn != null) $('#mapWxWarn').checked = !!p.warn; if (p.ltg != null) $('#mapLtg').checked = !!p.ltg; if (p.ltgop != null) $('#mapLtgOp').value = p.ltgop; if (p.ltgnear != null) $('#mapLtgNear').checked = !!p.ltgnear; if (p.wxlab != null) $('#mapWxLab').checked = !!p.wxlab;
   if (p.acv != null) $('#mapAc').checked = !!p.acv; if (p.shv != null) $('#mapShips').checked = !!p.shv; if (p.aton != null) $('#mapAton').checked = !!p.aton; if (p.flash != null) $('#mapAtonFlash').checked = !!p.flash; if (p.lbr != null) $('#mapLightBr').value = p.lbr;
   if (p.lights != null) $('#mapLights').checked = !!p.lights;
   if (p.navlights != null) $('#mapNavLights').checked = !!p.navlights;
@@ -9603,6 +9612,7 @@ $('#mapMyLabel').addEventListener('change', () => { saveMapPrefs(); MAP.mine(); 
 $('#mapMe').addEventListener('change', () => { saveMapPrefs(); MAP.mine(); });
 $('#mapFade').addEventListener('input', () => { if (MAP.base) MAP.base.setOpacity(+$('#mapFade').value/100); saveMapPrefs(); });
 $('#mapWx').addEventListener('change', () => { saveMapPrefs(); WX.apply(); });
+$('#mapWxSmooth').addEventListener('change', () => { saveMapPrefs(); WX.smooth(); });
 $('#mapWxOp').addEventListener('input', () => { saveMapPrefs(); if (WX.live && !WX.playing) WX.live.setOpacity(+$('#mapWxOp').value/100); });
 $('#mapWxWarn').addEventListener('change', () => { saveMapPrefs(); WX.alerts(); });
 $('#mapWxLab').addEventListener('change', () => { saveMapPrefs(); MAP.redrawAll(); });
